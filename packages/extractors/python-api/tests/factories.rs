@@ -1,6 +1,6 @@
 //! The factories work as their inputs do: a stage made by hand reads what the definition's inputs would have it read.
 
-use projections_extractor_python_api::{Options, Pipeline, defaults, extract, modules, packages, parse};
+use projections_extractor_python_api::{Options, Pipeline, defaults, extract, modules, options, packages, parse};
 use projections_extractor_sdk::{repository_files, spawn_bounded, testing};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -40,5 +40,18 @@ fn the_packages_stage_normalizes_its_root_as_inputs_root_is() {
     for written in ["apps/./shop", "./apps/shop/", "apps/shop"] {
         let by_hand = Pipeline::from(vec![packages(written.into(), vec![]), modules(), parse(None)]);
         assert_eq!(extraction(root.path(), by_hand), built_in, "{written}");
+    }
+}
+
+#[test]
+fn the_packages_stage_rejects_what_inputs_root_rejects() {
+    let root = tempfile::tempdir().unwrap();
+    let definition = json!({"id": "api", "extractor": "python-public-api", "inputs": {}});
+    for written in ["", " ", "../elsewhere", "apps/\0ledger"] {
+        let cx = testing::context(root.path(), definition.clone()).with_files(vec![]);
+        let by_hand = Pipeline::from(vec![packages(written.into(), vec![]), modules(), parse(None)]);
+        let failure = extract(&cx, |_| by_hand).expect_err(written);
+        let input = options(&json!({"inputs": {"root": written}})).unwrap_err();
+        assert_eq!(format!("{failure:#}"), format!("{input:#}"), "{written:?}");
     }
 }
