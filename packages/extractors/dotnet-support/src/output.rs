@@ -28,8 +28,8 @@ const WHOLE_ERROR: &str = "the whole error is in the run's log";
 /// failure by the exception's type. Its message quotes the application, which can
 /// hold what it read from its configuration, so it is the failure's first error:
 /// the run's log shows it, shared diagnostics leave it out. When the summary leaves
-/// lines out, all the helper wrote goes to the run's log first ([`Context::diagnose`]),
-/// so the whole error is where the summary says.
+/// lines out, all the helper wrote goes to the run's log, whole
+/// ([`Context::diagnose_whole`]), so the whole error is where the summary says.
 pub(crate) fn helper_summary_first(cx: &Context, mut error: anyhow::Error) -> anyhow::Error {
     let Some(failure) = error.downcast_mut::<Failure>() else {
         return error;
@@ -39,7 +39,7 @@ pub(crate) fn helper_summary_first(cx: &Context, mut error: anyhow::Error) -> an
         return error;
     };
     if omitted > 0 {
-        cx.diagnose(&stderr);
+        cx.diagnose_whole(&stderr);
     }
     let first = shown.lines().next().unwrap_or_default().to_owned();
     failure.stderr = shown.into_bytes();
@@ -325,6 +325,30 @@ mod tests {
             "{}",
             cx.diagnostics()
         );
+    }
+
+    #[test]
+    fn all_a_failed_helper_wrote_is_in_the_run_s_log_however_much_the_diagnostics_keep() {
+        // Between the 32 KiB the diagnostics keep of their end and the 64 KiB the SDK keeps of a tool's stderr.
+        let line = |index: usize| format!("info: the application wrote line {index:04} while starting {}\n", "x".repeat(40));
+        let application: String = (0..500).map(line).collect();
+        let stderr = format!(
+            "{application}Projections.Dotnet trace:\nat Main\nProjections.Dotnet failure:\nSystem.InvalidOperationException: from https://user:pj-canary-helper@db.example.test/x\n"
+        );
+        assert!((32 * 1024..projections_extractor_sdk::MAX_STDERR).contains(&stderr.len()));
+        let cx = context();
+        let failure = Failure {
+            message: "dotnet exited with exit code 1".into(),
+            stdout: vec![],
+            stderr: stderr.as_bytes().to_vec(),
+        };
+        let error = helper_summary_first(&cx, failure.into());
+        assert!(format!("{error:#}").contains("more lines of output omitted; the whole error is in the run's log]"));
+        let diagnostics = cx.diagnostics();
+        for index in [0, 250, 499] {
+            assert!(diagnostics.contains(&line(index)), "line {index} is in the run's log");
+        }
+        assert!(diagnostics.contains("from https://db.example.test/x") && !diagnostics.contains("pj-canary"));
     }
 
     #[test]

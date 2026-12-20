@@ -36,10 +36,6 @@ pub(super) const ENVELOPE_SUFFIX_STARTS: &[&str] = &[" First: ", " It didn't rep
 /// What a process the runner stopped because the run was cancelled failed with.
 pub(super) const CANCELLED: &str = "Operation was cancelled";
 
-/// The most bytes of a failed process's stderr the run's log repeats (its start and end when it is longer), as the
-/// CLI's own error report keeps.
-pub(super) const LOGGED_STDERR_BYTES: usize = 64 * 1024;
-
 /// The variable GitHub Actions sets to `true` in every job, where a line of a step's output can be a workflow command.
 pub(super) const GITHUB_ACTIONS: &str = "GITHUB_ACTIONS";
 

@@ -3553,10 +3553,12 @@ fn outside_ci_a_failure_s_whole_error_is_a_file_the_failure_names() {
         }
         command.output().unwrap()
     };
+    // Made by the first run, which fails.
     let logs = || -> Vec<std::path::PathBuf> {
         fs::read_dir(cache.join("logs"))
-            .map(|entries| entries.flatten().map(|entry| entry.path()).collect())
-            .unwrap_or_default()
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect()
     };
     run(&["show", "--all", "HEAD", "--json", "--output", "batch.json", "--trust", "--in-place"]);
     let batch: Value = serde_json::from_str(&fs::read_to_string(root.path().join("batch.json")).unwrap()).unwrap();

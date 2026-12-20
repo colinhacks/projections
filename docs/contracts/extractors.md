@@ -269,7 +269,7 @@ message can quote whatever the tool read, a credential in a connection string or
 a value a running application took from its configuration, so it stays in the
 run's log: the terminal, or the CI job's log, where a batch writes each failure
 in full, URL credentials removed: its reason, then what its process wrote to
-stderr (its start and end when it is long), so a diagnosis an extractor only
+stderr as the runner kept it (its last 1 MiB), so a diagnosis an extractor only
 printed is there too. In a GitHub Actions job, workflow commands are stopped
 around it, so no line of it becomes an annotation. So write `summary` yourself,
 from your own vocabulary, and never put a tool's or an application's text in it;

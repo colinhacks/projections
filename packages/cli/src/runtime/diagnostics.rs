@@ -129,16 +129,17 @@ fn logged_reason(failure: &super::ProcessFailure) -> String {
         .collect()
 }
 
-/// A failure as the run's log records it, which a shared diagnostic points to: [`detail`], then, for a process that
-/// failed, what it wrote to stderr (its start and end when it is long), indented, with URL credentials removed. A
-/// diagnosis a tool wrote only to stderr, under a failure the extractor reported with a summary alone, is there.
+/// A failure as the run's log records it, which a shared diagnostic points to as where the whole error is: [`detail`],
+/// then, for a process that failed, all it wrote to stderr as the runner kept it (its last
+/// [`super::process::STDERR_TAIL`] bytes), indented, with URL credentials removed. A diagnosis a tool wrote only to
+/// stderr, under a failure the extractor reported with a summary alone, is there.
 pub fn logged(error: &anyhow::Error) -> String {
     let mut text = detail(error);
     let stderr = error
         .chain()
         .filter_map(|cause| cause.downcast_ref::<super::ProcessFailure>())
         .find(|failure| !failure.is_git())
-        .map(|failure| failure.stderr_without_credentials(super::constants::LOGGED_STDERR_BYTES))
+        .map(|failure| projections_extractor_sdk::redaction::without_credentials(&failure.stderr()).into_owned())
         .unwrap_or_default();
     for line in stderr.trim_end().lines().skip_while(|line| line.trim().is_empty()) {
         text.push_str("\n  ");
@@ -357,6 +358,25 @@ mod tests {
             "::stop-commands::token\na\n::error::forged\n::token::\n"
         );
         assert_eq!(super::untrusted("a\n::error::forged\n", None), "a\n::error::forged\n");
+    }
+
+    #[test]
+    fn the_run_s_log_has_all_the_stderr_the_runner_kept_without_credentials() {
+        // About 100 KiB: more than a start and an end of 64 KiB would keep, less than the 1 MiB the runner keeps.
+        let line = |index: usize| format!("line {index:05} {}\n", "x".repeat(90));
+        let mut stderr: String = (0..1000).map(line).collect();
+        stderr.push_str("from https://user:pj-canary-whole-log@db.example.test/x\n");
+        assert!((64 * 1024..super::super::process::STDERR_TAIL).contains(&stderr.len()));
+        let error = anyhow::Error::from(super::super::ProcessFailure::exited("projections exited with 1", &stderr, false));
+        let logged = super::logged(&error);
+        for index in [0, 500, 999] {
+            assert!(
+                logged.contains(&format!("\n  {}", line(index).trim_end())),
+                "line {index} is in the run's log"
+            );
+        }
+        assert!(!logged.contains("[…]"), "nothing is cut");
+        assert!(logged.contains("from https://db.example.test/x") && !logged.contains("pj-canary"));
     }
 
     #[test]
