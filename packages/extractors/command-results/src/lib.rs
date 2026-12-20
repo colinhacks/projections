@@ -1,9 +1,11 @@
 //! The core of the `command-output` built-in, public so a team composes its own conventions on top of it rather than
 //! fork it: the stdout of the commands a definition names, each run in the revision's checkout, as `graph/v0`.
 //!
-//! The built-in is [`defaults`], a composition of named stages over [`Results`]: [`STAGE_COMMANDS`] reads the commands
-//! the definition names ([`Command`]), [`STAGE_RUN`] runs each in order, once the invocation is trusted, and checks what
-//! it prints ([`Captured`]), and [`STAGE_ENTITIES`] draws an entity for each output. A team's conventions are stages of
+//! The built-in is [`defaults`], a composition of named stages over [`Results`], each made by its factory: [`commands`]
+//! ([`STAGE_COMMANDS`]) takes the commands [`Options::commands`] names ([`Command`]), [`run_stage`] ([`STAGE_RUN`]) runs
+//! each in order, once the invocation is trusted, and checks what it prints ([`Captured`]), and [`entities`]
+//! ([`STAGE_ENTITIES`]) draws an entity for each output. The definition's inputs are read once, into [`Options`]
+//! ([`options`]), and a stage gets its part when it's made. A team's conventions are stages of
 //! its own: one after [`STAGE_COMMANDS`] can add, leave out or change commands, and one after [`STAGE_RUN`] can change
 //! what an output's text is ([`Captured::text`]) or add to what its entity shows ([`Captured::data`]). [`main`] runs a
 //! composition as an extractor.
@@ -19,19 +21,20 @@
 //!         }
 //!         Ok(())
 //!     });
-//!     projections_extractor_command_results::main(defaults().after(STAGE_RUN, [trimmed]))
+//!     projections_extractor_command_results::main(|options| defaults(options).after(STAGE_RUN, [trimmed]))
 //! }
 //! ```
 
+mod options;
 mod pipeline;
 
-pub use pipeline::{Pipeline, ResultsFamily, STAGE_COMMANDS, STAGE_ENTITIES, STAGE_RUN, Stage, defaults};
+pub use options::{Options, options, read_commands};
+pub use pipeline::{Pipeline, ResultsFamily, STAGE_COMMANDS, STAGE_ENTITIES, STAGE_RUN, Stage, commands, defaults, entities, run_stage};
 
 use anyhow::{Context as _, Result, ensure};
 use projections_extractor_sdk::{Context, LabelFormat, array, extraction, label_format, object, text};
 use regex::Regex;
 use serde_json::{Map, Value, json};
-use std::collections::BTreeSet;
 use std::process::ExitCode;
 use std::sync::LazyLock;
 
@@ -151,26 +154,6 @@ pub fn is_stable_id(id: &str) -> bool {
     STABLE.is_match(id)
 }
 
-/// Reads `inputs.commands`: 1 to [`MAX_COMMANDS`] commands with distinct IDs, each read in order ([`Command::read`],
-/// with a duplicate ID the error before the rest of its command). The first that isn't valid is the error.
-pub fn read_commands(inputs: &Value) -> Result<Vec<Command>> {
-    let commands = array(&inputs["commands"], "inputs.commands")?;
-    ensure!(
-        !commands.is_empty() && commands.len() <= MAX_COMMANDS,
-        "inputs.commands must contain 1–{MAX_COMMANDS} commands"
-    );
-    let mut seen = BTreeSet::new();
-    commands
-        .iter()
-        .enumerate()
-        .map(|(index, value)| {
-            let id = Command::read_id(value, index)?;
-            ensure!(seen.insert(id), "Duplicate command-output command ID: {id}");
-            Command::read(value, index)
-        })
-        .collect()
-}
-
 /// Whether `c` is a control character that isn't text: a C0 control other than a tab or line break, DEL or a C1
 /// control.
 pub fn is_control(c: char) -> bool {
@@ -241,9 +224,11 @@ impl<'c> Results<'c> {
         }
     }
 
-    /// [`STAGE_COMMANDS`]: reads `inputs.commands` ([`read_commands`]).
-    pub fn read_commands(&mut self) -> Result<()> {
-        self.commands = read_commands(&self.cx.definition()["inputs"])?;
+    /// [`STAGE_COMMANDS`]: takes `commands` ([`Options::commands`]), checked as `inputs.commands` is
+    /// ([`read_commands`]).
+    pub fn read_commands(&mut self, commands: &[Command]) -> Result<()> {
+        options::check_commands(commands)?;
+        self.commands = commands.to_vec();
         Ok(())
     }
 
@@ -292,8 +277,10 @@ impl<'c> Results<'c> {
     }
 }
 
-/// The extraction `pipeline` make of the revision `cx` examines: the built-in's, for [`defaults`].
-pub fn extract(cx: &Context, pipeline: Pipeline) -> Result<Value> {
+/// The extraction `compose(options)` makes of the revision `cx` examines, the definition's inputs read into
+/// [`Options`] first: the built-in's, for [`defaults`].
+pub fn extract(cx: &Context, compose: impl FnOnce(&Options) -> Pipeline) -> Result<Value> {
+    let pipeline = compose(&options(cx.definition())?);
     pipeline.check()?;
     let mut results = Results::new(cx);
     for stage in &pipeline.0 {
@@ -302,10 +289,8 @@ pub fn extract(cx: &Context, pipeline: Pipeline) -> Result<Value> {
     Ok(results.extraction())
 }
 
-/// Runs `pipeline` as an extractor process: reads the request on stdin and writes the extraction on stdout (see
-/// [`projections_extractor_sdk::main`]).
-pub fn main(pipeline: Pipeline) -> ExitCode {
-    projections_extractor_sdk::main_with(projections_extractor_sdk::Summaries::Messages, EXTRACTOR, |cx| {
-        extract(cx, pipeline)
-    })
+/// Runs `compose(options)` as an extractor process: reads the request on stdin and writes the extraction on stdout
+/// (see [`projections_extractor_sdk::main`]). The built-in is `main(defaults)`.
+pub fn main(compose: impl FnOnce(&Options) -> Pipeline) -> ExitCode {
+    projections_extractor_sdk::main_with(projections_extractor_sdk::Summaries::Messages, EXTRACTOR, |cx| extract(cx, compose))
 }
