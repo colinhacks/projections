@@ -294,8 +294,9 @@ Build the bundle before the tests. The checks:
 - `link-shape`: Every routed link is square runs and quarter turns of
   `routeRadius` (20 px) with no kink, smaller only to meet a turn, its start or
   lead-in, or a brief S. Fails on links marked square (`routeMark`'s `shape`, as
-  the built-ins mark theirs), at rest and half way through the animation;
-  advises on other links. Checked where `link-routes` is.
+  the built-ins mark theirs), at rest, half way through the animation and in
+  every frame of a scope switch; advises on other links. Checked where
+  `link-routes` is, and while the scope switches.
 - `touching`: No two boxed values in a unit (chips, pills and tags: a box about
   a line tall around text, with an edge on all four sides or a rounded fill) sit
   less than 1.5 px apart or overlap. The two pills of a value change and word
