@@ -53,9 +53,11 @@ Each part is public and typed, and usable without the others:
   syntax only one writes, and says when that's an assumption; `Dialect::of_dump`
   by what pg_dump, mysqldump and sqlite3 write.
 - **Order**: a `Layout` (`Flyway`, `GolangMigrate`, `Dbmate`, `Goose`,
-  `Liquibase`, `Atlas`, `DbUp`, `Numbered`) orders a directory's files as its
-  tool runs them (`order(files)`), keeping only the SQL that runs with its line
-  numbers; `Layout::detect(files)` chooses one.
+  `Liquibase`, `Atlas`, `DbUp`, `Reylo`, `Numbered`) orders a directory's files
+  as its tool runs them (`order(files)`, which fails only on a Reylo lock it
+  can't read), keeping only the SQL that runs with its line numbers;
+  `Layout::detect(files)` chooses one. Reylo's order is its `reylo.lock`, which
+  sits beside the directory and goes in `files` with it.
 - **Apply**: `apply(schema, statement, source, dialect, rules)` makes one
   statement's change to a `Schema`: its `tables` (each `Table` with its
   `columns`, `constraints`, `data`, `settings` and `comments`), `foreign_keys`,

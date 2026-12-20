@@ -1,13 +1,14 @@
 //! Files: the SQL a revision's schema is in, found and put in the order it runs. Schema files (`schema.sql`, or those
 //! `inputs.schema` names) come first, then each migration directory's migrations as its [`Layout`] runs them.
 
+use crate::layout::{RECORDS, REYLO_LOCK};
 use crate::{Database, Dialect, Layout};
 use anyhow::{Result, bail, ensure};
-use projections_extractor_sdk::{Context, glob, parse_json, parse_yaml, strings, text};
+use projections_extractor_sdk::{Context, Diagnostic, glob, parse_json, parse_yaml, strings, text};
 use serde_json::Value;
 
 /// Tables migration tools keep their own history in, left out of the schema by default.
-pub const BOOKKEEPING: [&str; 12] = [
+pub const BOOKKEEPING: [&str; 14] = [
     "flyway_schema_history",
     "schema_version",
     "schema_migrations",
@@ -20,6 +21,8 @@ pub const BOOKKEEPING: [&str; 12] = [
     "knex_migrations",
     "knex_migrations_lock",
     "ar_internal_metadata",
+    "__reylo_migrations",
+    "__reylo_migrations_lock",
 ];
 
 /// Whether `table` is a migration tool's bookkeeping ([`BOOKKEEPING`], in any schema and case) or SQLite's own.
@@ -160,6 +163,19 @@ fn in_directory<'f>(files: &'f [String], directory: &str) -> Vec<&'f String> {
     files.iter().filter(|file| parent(file) == directory).collect()
 }
 
+/// The file named `name` beside `directory` (in the directory that holds it), when there is one.
+fn beside(files: &[String], directory: &str, name: &str) -> Option<String> {
+    let path = join(parent(directory), name).ok()?;
+    files.contains(&path).then_some(path)
+}
+
+/// A migration directory's files, with the Reylo lock beside it that orders them, when there is one.
+fn migration_group(files: &[String], directory: &str) -> Vec<String> {
+    let mut group: Vec<String> = in_directory(files, directory).into_iter().cloned().collect();
+    group.extend(beside(files, directory, REYLO_LOCK));
+    group
+}
+
 /// The migration directories among `files`: each named as [`MIGRATION_DIRECTORIES`] are, with SQL files directly in it,
 /// outside ignored directories.
 fn migration_directories(files: &[String]) -> Vec<String> {
@@ -258,7 +274,7 @@ impl Database<'_> {
                 }
                 for directory in migrations.map(|m| listed(m, "inputs.migrations")).transpose()?.unwrap_or_default() {
                     if cx.subject_matches(&format!("{directory}/*"), files)? {
-                        groups.push(in_directory(files, &directory).into_iter().cloned().collect());
+                        groups.push(migration_group(files, &directory));
                     }
                 }
             }
@@ -286,15 +302,18 @@ impl Database<'_> {
         for group in groups {
             let found = group
                 .iter()
-                .filter(|file| file.ends_with(".sql") || file.ends_with(".go") || name(file) == "atlas.sum")
-                .map(|file| match file.ends_with(".sql") {
-                    true => Ok((file.clone(), cx.read_source(file)?)),
-                    false => Ok((file.clone(), String::new())),
+                .filter(|file| file.ends_with(".sql") || file.ends_with(".go") || RECORDS.iter().any(|(record, _)| name(file) == *record))
+                // A Go migration is listed, not read.
+                .map(|file| match file.ends_with(".go") {
+                    true => Ok((file.clone(), String::new())),
+                    false => Ok((file.clone(), cx.read_source(file)?)),
                 })
                 .collect::<Result<Vec<_>>>()?;
-            let layout = layout.unwrap_or_else(|| Layout::detect(&found));
+            let detected = Layout::detect(&found);
+            warn_unnumbered(cx, layout, detected, &found);
+            let layout = layout.unwrap_or(detected);
             self.layout = Some(layout);
-            let ordered = layout.order(&found);
+            let ordered = layout.order(&found)?;
             self.ignored.extend(ordered.ignored);
             self.files.extend(ordered.migrations.into_iter().map(|migration| crate::SqlFile {
                 path: migration.path,
@@ -348,7 +367,12 @@ impl Database<'_> {
             .collect();
         cx.subject_matches_any(&DISCOVERED, &listed)?;
         match (found.as_slice(), schema_files.as_slice()) {
-            ([directory], _) => groups.push(in_directory(files, directory).into_iter().cloned().collect()),
+            // A Reylo Migrate project's schema.sql, beside its lock, is its declared schema; without one (its migrations
+            // are its schema, or `migrate.schema` makes it from a command), its migrations in the lock's order.
+            ([directory], _) => match (beside(files, directory, REYLO_LOCK), beside(files, directory, SCHEMA_FILE)) {
+                (Some(_), Some(schema)) => schemas.push(schema),
+                _ => groups.push(migration_group(files, directory)),
+            },
             ([], [file]) => schemas.push((*file).clone()),
             ([], []) => {}
             ([], several) => {
@@ -365,6 +389,29 @@ impl Database<'_> {
         }
         Ok(false)
     }
+}
+
+/// Warns that a directory's unnumbered `.sql` files run after its numbered ones when [`Layout::Numbered`] was detected
+/// rather than `chosen`, and the directory has both: a migration tool Projections doesn't know may run them (an
+/// `init.sql`, say) first.
+fn warn_unnumbered(cx: &Context, chosen: Option<Layout>, detected: Layout, found: &[(String, String)]) {
+    let sql = || found.iter().map(|(path, _)| path.as_str()).filter(|path| path.ends_with(".sql"));
+    let numbered = |path: &str| name(path).starts_with(|c: char| c.is_ascii_digit());
+    let unnumbered: Vec<&str> = sql().filter(|path| !numbered(path)).collect();
+    let mixed = sql().any(numbered);
+    let (None, Layout::Numbered, Some(first), true) = (chosen, detected, unnumbered.first(), mixed) else {
+        return;
+    };
+    let which = match unnumbered.len() {
+        1 => format!("{} has no leading number, so it runs", name(first)),
+        count => format!("{} and {} more files have no leading number, so they run", name(first), count - 1),
+    };
+    cx.warn(
+        Diagnostic::new(format!(
+            "{which} after the numbered migrations, by name; if the migration tool runs them in another order, set inputs.layout to its layout, or read a schema file with inputs.schema"
+        ))
+        .at(*first, None),
+    );
 }
 
 #[cfg(test)]

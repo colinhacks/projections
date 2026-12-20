@@ -169,6 +169,111 @@ fn reads_liquibase_changelogs_and_atlas_directories() {
     assert!(!entities(&atlas).contains_key("table:atlas_schema_revisions"));
 }
 
+/// Each entity's ID and data: what a comparison compares, without where each item was read from.
+fn items(extraction: &Value) -> Vec<(String, Value)> {
+    extraction["entities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entity| (entity["id"].as_str().unwrap().to_owned(), entity["data"].clone()))
+        .collect()
+}
+
+#[test]
+fn reads_a_reylo_migrate_project_s_schema_sql_or_its_migrations_in_its_lock_s_order() {
+    let project = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/journal/v2");
+    let collect_with = |inputs: Value| {
+        let definition = json!({"id": "schema", "extractor": "sql-schema", "inputs": inputs});
+        let cx = testing::context(&project, definition).with_files(repository_files(&project).unwrap());
+        testing::extract(&cx, collect).unwrap()
+    };
+    // The schema.sql beside its lock is the schema, though its migrations directory is the one directory.
+    let declared = collect_with(json!({}));
+    assert_eq!(declared["metadata"]["sources"], json!(["reylo/schema.sql"]));
+    assert_eq!(declared["metadata"]["layout"], Value::Null);
+    // Its migrations replay in the lock's order, which runs a migration merged second after the one before it, and
+    // reach the tables schema.sql declares.
+    let migrated = collect_with(json!({"migrations": "reylo/migrations"}));
+    assert_eq!(migrated["metadata"]["layout"], "reylo");
+    let order: Vec<&str> = migrated["metadata"]["migrations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["source"].as_str().unwrap().rsplit('/').next().unwrap())
+        .collect();
+    assert_eq!(
+        order,
+        [
+            "init.sql",
+            "20240305090000_entry_tags.sql",
+            "20240312150000_publications.sql",
+            "20240310120000_publication_slugs.sql"
+        ]
+    );
+    let mut from_schema = items(&declared);
+    let mut from_migrations = items(&migrated);
+    from_schema.sort_by(|a, b| a.0.cmp(&b.0));
+    from_migrations.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(from_migrations, from_schema);
+}
+
+#[test]
+fn a_reylo_project_without_schema_sql_replays_its_migrations_in_its_lock_s_order() {
+    // Its schema from a command (`migrate.schema`), in a directory of its own (`dir`): no schema.sql to read.
+    let (extraction, diagnostics) = extract(
+        &[
+            (".reylo.yaml", "dir: db\nmigrate:\n  schema: $(cat schema/tables.sql)\n"),
+            (
+                "db/reylo.lock",
+                "version: 1\nmigrations:\n  - name: init.sql\n    checksum: 8f2a61c0\n  - name: 20240312150000_b.sql\n    checksum: c2e85a19\n  - name: 20240310120000_a.sql\n    checksum: 47fd0b63\n",
+            ),
+            (
+                "db/migrations/init.sql",
+                "create table notes (id bigint primary key, body text not null);\n",
+            ),
+            (
+                "db/migrations/20240312150000_b.sql",
+                "create table labels (id bigint primary key);\n",
+            ),
+            (
+                "db/migrations/20240310120000_a.sql",
+                "alter table labels add column name text not null;\n",
+            ),
+            // Written after the lock, and not yet in it: it runs last.
+            (
+                "db/migrations/20240401000000_draft.sql",
+                "alter table notes alter column body drop not null;\n",
+            ),
+            ("schema/tables.sql", "create table unrelated (id int);\n"),
+        ],
+        json!({}),
+    );
+    assert_eq!(extraction["metadata"]["layout"], "reylo");
+    assert_eq!(columns(&extraction, "labels"), ["id", "name"]);
+    assert_eq!(entities(&extraction)["column:table%3Anotes/body"]["data"]["nullable"], true);
+    assert!(!entities(&extraction).contains_key("table:unrelated"));
+    assert!(!diagnostics.contains("labels"), "{diagnostics}");
+}
+
+#[test]
+fn numbered_and_unnumbered_files_of_a_layout_it_doesn_t_know_warn_that_the_unnumbered_run_last() {
+    let mixed = [
+        ("db/migrations/init.sql", "CREATE TABLE a (id int);\n"),
+        ("db/migrations/20240101000000_b.sql", "ALTER TABLE a ADD COLUMN b int;\n"),
+    ];
+    let (extraction, diagnostics) = extract(&mixed, json!({}));
+    assert_eq!(extraction["metadata"]["layout"], "numbered");
+    assert!(
+        diagnostics.contains("init.sql has no leading number, so it runs after the numbered migrations"),
+        "{diagnostics}"
+    );
+    // The layout chosen, or every file numbered, is no assumption.
+    let (_, chosen) = extract(&mixed, json!({"layout": "numbered"}));
+    assert!(!chosen.contains("no leading number"), "{chosen}");
+    let (_, numbered) = extract(&[("db/migrations/1_a.sql", "CREATE TABLE a (id int);\n")], json!({}));
+    assert!(!numbered.contains("no leading number"), "{numbered}");
+}
+
 #[test]
 fn says_which_dialect_it_assumed_when_the_syntax_is_ambiguous() {
     let (extraction, diagnostics) = extract(

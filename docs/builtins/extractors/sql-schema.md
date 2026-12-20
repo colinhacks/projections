@@ -25,10 +25,10 @@ change's DDL does to your schema.
 
 Use this extractor when your team writes its schema as SQL rather than ORM
 models: hand-written DDL, or migrations run by Flyway, golang-migrate, dbmate,
-goose, Liquibase (formatted SQL), Atlas or DbUp, SQL Server Data Tools (SSDT)
-projects, and sqlc projects. Projections reads the files, so it needs no
-database, credentials or `--trust`, runs in seconds, works on pull requests from
-forks, and reads any commit in your history.
+goose, Liquibase (formatted SQL), Atlas, DbUp or Reylo Migrate, SQL Server Data
+Tools (SSDT) projects, and sqlc projects. Projections reads the files, so it
+needs no database, credentials or `--trust`, runs in seconds, works on pull
+requests from forks, and reads any commit in your history.
 
 If your schema comes from an ORM, use its built-in instead:
 [`prisma-schema`](prisma-schema.md), [`rails-schema`](rails-schema.md) (which
@@ -43,7 +43,10 @@ Without inputs, it reads what the repository's one sqlc configuration names as
 its schema; otherwise its one `migrations` or `migration` directory with SQL
 files in it (Flyway's `db/migration` included); otherwise its one `schema.sql`.
 Test, fixture and vendored directories are skipped. When there's more than one,
-it asks you to choose one with `schema` or `migrations`.
+it asks you to choose one with `schema` or `migrations`. A Reylo Migrate project
+keeps a `reylo.lock` beside its migrations directory: it reads the `schema.sql`
+beside the lock, the schema the project declares, and replays the migrations
+only when there's none.
 
 Migrations run in their tool's order, which it detects from the file names (set
 `layout` to choose):
@@ -55,7 +58,12 @@ Migrations run in their tool's order, which it detects from the file names (set
 - **Liquibase**: formatted SQL changelogs, by path.
 - **Atlas**: a directory with `atlas.sum`, by version.
 - **DbUp**: `Script0001 - <name>.sql` scripts, by name.
-- **Numbered**: any other files, by their leading number.
+- **Reylo Migrate**: `init.sql` and `<yyyymmddhhmmss>_<name>.sql`, in the order
+  the `reylo.lock` beside the directory lists them, then those it doesn't list
+  yet.
+- **Numbered**: any other files, by their leading number, then the others by
+  name. A directory with both is a warning: its tool may run the unnumbered ones
+  (an `init.sql`, say) first.
 
 An SSDT project's `.sql` files (one per table or view, under the directory of
 its `.sqlproj`) are read as its schema, its pre- and post-deployment scripts
@@ -133,9 +141,9 @@ guessed:
 |---|---|
 | `dialect` | postgresql, mysql, sqlite, sqlserver or oracle; otherwise sqlc's engine, or detected from the files' syntax. |
 | `exclude` | Globs of more table names to leave out, beside the migration tools' bookkeeping tables. |
-| `layout` | How the migrations are named and run: flyway, golang-migrate, dbmate, goose, liquibase, atlas, dbup or numbered; otherwise detected from the files. |
+| `layout` | How the migrations are named and run: flyway, golang-migrate, dbmate, goose, liquibase, atlas, dbup, reylo or numbered; otherwise detected from the files. |
 | `migrations` | Migration directories to replay in order; otherwise the repository's one migrations or migration directory. |
-| `schema` | Schema files to read, or globs of them; otherwise an SSDT project's files, or the repository's one schema.sql when it has no migration directory. |
+| `schema` | Schema files to read, or globs of them; otherwise an SSDT project's files, the schema.sql beside a Reylo Migrate project's reylo.lock, or the repository's one schema.sql when it has no migration directory. |
 | `types` | Type names the database has that the files don't declare (an extension's, say), so columns of them aren't reported as of an unknown type. |
 
 <!-- end generated: inputs -->
