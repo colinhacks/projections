@@ -11,11 +11,8 @@ mod reylo;
 
 use anyhow::Result;
 pub use reylo::REYLO_LOCK;
+pub(crate) use reylo::project as reylo_project;
 use std::cmp::Ordering;
-
-/// The files only one tool writes among its migrations or beside them, which name its layout: Atlas's sum and Reylo's
-/// lock.
-pub(crate) const RECORDS: [(&str, Layout); 2] = [("atlas.sum", Layout::Atlas), (REYLO_LOCK, Layout::Reylo)];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Layout {
@@ -90,8 +87,9 @@ impl Layout {
     }
 
     /// The layout of a directory's files (each its path and contents), by what only one tool writes: Atlas's
-    /// `atlas.sum`, Reylo's [`REYLO_LOCK`] (beside the directory), Flyway's `V1__` names, golang-migrate's `.up.sql`,
-    /// dbmate's and goose's section markers and Liquibase's header; plain numbered files otherwise.
+    /// `atlas.sum`, Reylo's [`REYLO_LOCK`] beside the directory when every SQL file is named as a Reylo migration,
+    /// Flyway's `V1__` names, golang-migrate's `.up.sql`, dbmate's and goose's section markers and Liquibase's header;
+    /// plain numbered files otherwise. It reads only the SQL files' contents.
     pub fn detect(files: &[(String, String)]) -> Self {
         let named = |test: &dyn Fn(&str) -> bool| files.iter().any(|(path, _)| test(file_name(path)));
         let holds = |marker: &str| {
@@ -104,9 +102,11 @@ impl Layout {
             let first = text.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or_default();
             first.to_ascii_lowercase().replace(' ', "").starts_with("--liquibaseformattedsql")
         });
-        let recorded = RECORDS.iter().find(|(record, _)| named(&|name| name == *record));
-        if let Some((_, layout)) = recorded {
-            *layout
+        let recorded = named(&|name| name == "atlas.sum")
+            .then_some(Layout::Atlas)
+            .or_else(|| reylo::project(files.iter().map(|(path, _)| path.as_str())).then_some(Layout::Reylo));
+        if let Some(layout) = recorded {
+            layout
         } else if named(&|name| flyway(name).is_some()) {
             Layout::Flyway
         } else if named(&|name| name.ends_with(".up.sql")) {

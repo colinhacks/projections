@@ -44,9 +44,10 @@ its schema; otherwise its one `migrations` or `migration` directory with SQL
 files in it (Flyway's `db/migration` included); otherwise its one `schema.sql`.
 Test, fixture and vendored directories are skipped. When there's more than one,
 it asks you to choose one with `schema` or `migrations`. A Reylo Migrate project
-keeps a `reylo.lock` beside its migrations directory: it reads the `schema.sql`
-beside the lock, the schema the project declares, and replays the migrations
-only when there's none.
+keeps `reylo.lock` beside its migrations directory. When every `.sql` file there
+is a Reylo migration and `layout` is unset or `reylo`, it reads the declared
+`schema.sql` beside the lock, or replays the migrations if there is no
+`schema.sql`.
 
 Migrations run in their tool's order, which it detects from the file names (set
 `layout` to choose):
@@ -58,9 +59,9 @@ Migrations run in their tool's order, which it detects from the file names (set
 - **Liquibase**: formatted SQL changelogs, by path.
 - **Atlas**: a directory with `atlas.sum`, by version.
 - **DbUp**: `Script0001 - <name>.sql` scripts, by name.
-- **Reylo Migrate**: `init.sql` and `<yyyymmddhhmmss>_<name>.sql`, in the order
-  the `reylo.lock` beside the directory lists them, then those it doesn't list
-  yet.
+- **Reylo Migrate**: `init.sql` and `<yyyymmddhhmmss>_<name>.sql` with
+  `reylo.lock` beside the directory (and no other SQL files), in lock order
+  followed by unlisted files.
 - **Numbered**: any other files, by their leading number, then the others by
   name. A directory with both is a warning: its tool may run the unnumbered ones
   (an `init.sql`, say) first.

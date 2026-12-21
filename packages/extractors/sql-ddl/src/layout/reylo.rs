@@ -13,6 +13,18 @@ pub const REYLO_LOCK: &str = "reylo.lock";
 /// The migration `reylo migrate init` writes, which runs before every other.
 const REYLO_INIT: &str = "init.sql";
 
+/// Whether a directory's files, with the lock beside it, are a Reylo Migrate project's: its [`REYLO_LOCK`] is among
+/// them, and every `.sql` file is named as a Reylo migration, as `reylo migrate` refuses a directory holding any other.
+pub(crate) fn project<'p>(paths: impl Iterator<Item = &'p str> + Clone) -> bool {
+    let names = paths.map(file_name);
+    names.clone().any(|name| name == REYLO_LOCK) && names.filter(|name| name.ends_with(".sql")).all(migration)
+}
+
+/// Whether a file is named as a Reylo migration: `init.sql`, or `<yyyymmddhhmmss>_<name>.sql`.
+fn migration(name: &str) -> bool {
+    name == REYLO_INIT || reylo_version(name).is_some()
+}
+
 /// Reylo Migrate's migrations, as `reylo migrate` runs them: those its lock lists in its order, then those it doesn't
 /// list yet, `init.sql` first and the others by name. Without a lock, all of them that second way.
 pub(super) fn order(files: &[(String, String)]) -> Result<Ordered> {
@@ -23,7 +35,7 @@ pub(super) fn order(files: &[(String, String)]) -> Result<Ordered> {
         let name = file_name(path);
         if name == REYLO_LOCK {
             lock = Some((path, reylo_lock(text, path)?));
-        } else if name == REYLO_INIT || reylo_version(name).is_some() {
+        } else if migration(name) {
             found.push(Migration {
                 path: path.clone(),
                 version: reylo_version(name).map(str::to_owned),

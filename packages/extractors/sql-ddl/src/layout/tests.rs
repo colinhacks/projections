@@ -85,15 +85,20 @@ fn detects_golang_migrate_atlas_liquibase_and_numbered_files() {
 fn reylo_runs_its_lock_s_order_then_what_it_doesn_t_list_yet() {
     // The lock beside the directory: a migration merged second runs second, whatever its timestamp.
     let lock = "# On a conflict, keep main's and run reylo migrate dev\nversion: 1\nschema: 0a1b2c3d\nmigrations:\n  - name: init.sql\n    checksum: 1a2b3c4d\n  - name: 20240312150000_b.sql\n    checksum: 2b3c4d5e\n  - name: 20240310120000_a.sql\n    checksum: 3c4d5e6f\n";
-    let found = files(&[
+    let mut found = files(&[
         ("reylo/reylo.lock", lock),
         ("reylo/migrations/20240310120000_a.sql", ""),
         ("reylo/migrations/20240320000000_draft.sql", ""),
         ("reylo/migrations/20240312150000_b.sql", ""),
         ("reylo/migrations/init.sql", ""),
-        ("reylo/migrations/notes.sql", ""),
     ]);
     assert_eq!(Layout::detect(&found), Layout::Reylo);
+    // The lock names the layout only when every SQL file is named as a Reylo migration, as Reylo refuses any other;
+    // its contents aren't read.
+    let flyway = files(&[("reylo.lock", ""), ("migrations/V1__a.sql", "")]);
+    assert_eq!(Layout::detect(&flyway), Layout::Flyway);
+    found.push(("reylo/migrations/notes.sql".into(), String::new()));
+    assert_eq!(Layout::detect(&found), Layout::Numbered);
     let ordered = Layout::Reylo.order(&found).unwrap();
     assert_eq!(
         paths(&ordered),

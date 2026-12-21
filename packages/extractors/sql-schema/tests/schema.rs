@@ -8,14 +8,14 @@ use serde_json::{Map, Value, json};
 use std::fs;
 use std::path::Path;
 
-fn write(root: &Path, path: &str, text: &str) {
+fn write(root: &Path, path: &str, text: impl AsRef<[u8]>) {
     let full = root.join(path);
     fs::create_dir_all(full.parent().unwrap()).unwrap();
     fs::write(full, text).unwrap();
 }
 
 /// The extraction of `files` with `inputs`, and its diagnostics.
-fn extract(files: &[(&str, &str)], inputs: Value) -> (Value, String) {
+fn extract(files: &[(&str, impl AsRef<[u8]>)], inputs: Value) -> (Value, String) {
     let root = tempfile::tempdir().unwrap();
     for (path, text) in files {
         write(root.path(), path, text);
@@ -101,7 +101,7 @@ fn statements_it_cannot_read_are_listed_with_bounded_diagnostics() {
         .collect();
     let (extraction, diagnostics) = extract(
         &[
-            ("db/migrations/1_functions.sql", &functions),
+            ("db/migrations/1_functions.sql", functions.as_str()),
             ("db/migrations/2_broken.sql", "CREATE TABLE broken (note text DEFAULT 'unclosed);\n"),
             (
                 "db/migrations/3_after.sql",
@@ -253,6 +253,62 @@ fn a_reylo_project_without_schema_sql_replays_its_migrations_in_its_lock_s_order
     assert_eq!(entities(&extraction)["column:table%3Anotes/body"]["data"]["nullable"], true);
     assert!(!entities(&extraction).contains_key("table:unrelated"));
     assert!(!diagnostics.contains("labels"), "{diagnostics}");
+}
+
+#[test]
+fn a_reylo_lock_names_the_layout_only_of_reylo_migrations_and_only_when_no_other_is_chosen() {
+    // Flyway's migrations beside a lock replay as Flyway's, and a schema.sql beside them isn't read.
+    let (flyway, _) = extract(
+        &[
+            ("db/reylo.lock", "version: 1\nmigrations: []\n"),
+            ("db/schema.sql", "CREATE TABLE declared (id int);\n"),
+            ("db/migrations/V1__a.sql", "CREATE TABLE a (id int);\n"),
+        ],
+        json!({}),
+    );
+    assert_eq!(flyway["metadata"]["layout"], "flyway");
+    assert_eq!(columns(&flyway, "a"), ["id"]);
+    assert!(!entities(&flyway).contains_key("table:declared"));
+    // A Reylo project's migrations replay in the layout chosen, rather than its schema.sql being read.
+    let reylo = [
+        (
+            "db/reylo.lock",
+            "version: 1\nmigrations:\n  - name: init.sql\n    checksum: 8f2a61c0\n",
+        ),
+        ("db/schema.sql", "CREATE TABLE declared (id int);\n"),
+        ("db/migrations/init.sql", "CREATE TABLE a (id int);\n"),
+    ];
+    let (chosen, _) = extract(&reylo, json!({"layout": "numbered"}));
+    assert_eq!(chosen["metadata"]["layout"], "numbered");
+    assert_eq!(columns(&chosen, "a"), ["id"]);
+    assert!(!entities(&chosen).contains_key("table:declared"));
+    let (as_flyway, _) = extract(&reylo, json!({"layout": "flyway"}));
+    assert_eq!(as_flyway["metadata"]["layout"], "flyway");
+    assert!(!entities(&as_flyway).contains_key("table:declared"));
+    let (declared, _) = extract(&reylo, json!({"layout": "reylo"}));
+    assert_eq!(declared["metadata"]["sources"], json!(["db/schema.sql"]));
+}
+
+#[test]
+fn only_sql_files_are_read_and_a_reylo_lock_only_to_order_a_reylo_directory() {
+    let not_utf8: &[u8] = b"\xff\xfe\n";
+    let (atlas, _) = extract(
+        &[
+            ("migrations/atlas.sum", not_utf8),
+            ("migrations/20240101000000_a.sql", b"CREATE TABLE a (id int);\n".as_slice()),
+        ],
+        json!({}),
+    );
+    assert_eq!(atlas["metadata"]["layout"], "atlas");
+    assert_eq!(columns(&atlas, "a"), ["id"]);
+    let (numbered, _) = extract(
+        &[
+            ("db/reylo.lock", not_utf8),
+            ("db/migrations/1_a.sql", b"CREATE TABLE a (id int);\n".as_slice()),
+        ],
+        json!({"layout": "numbered"}),
+    );
+    assert_eq!(columns(&numbered, "a"), ["id"]);
 }
 
 #[test]
